@@ -43,10 +43,10 @@ app/
   timeutil.py           UTC timestamp helpers
   security.py           current_user, the registered-user check,
                         is_member, can_view, can_edit
-  users/     routes.py + repository.py
-  teams/     routes.py + repository.py
-  notes/     routes.py + repository.py + validation.py
-  shares/    routes.py + repository.py
+  users/     routes.py + service.py + repository.py
+  teams/     routes.py + service.py + repository.py
+  notes/     routes.py + service.py + repository.py + validation.py
+  shares/    routes.py + service.py + repository.py
 tests/                  One test module per domain, shared conftest
 ```
 
@@ -83,11 +83,26 @@ reasons rather than taste:
   comments) is a new folder with a blueprint registered in
   `create_app`, not another 200 lines in a file everyone is editing.
 
-Two deliberate limits, so the structure does not become ceremony:
-each domain has a routes file and a repository file and **no service
-layer**, because most endpoints are thin and a third layer would
-mostly forward calls; the real business rules already have homes in
-`security.py` and `shares/`. And the entry point moved from
+Each domain is layered the way a Java service would be: **routes
+are controllers** (HTTP in, HTTP out, nothing else), **services hold
+the business rules**, and **repositories hold the SQL**. The service
+layer is not ceremony; it is where the security rules are enforced.
+Membership, visibility, author-only actions, and share expiry are
+decided in the services, using the shared primitives in
+`security.py`, so the rules apply to every caller of the service
+layer, not just to whoever comes through these routes. A route
+cannot skip a check, because a route never touches a repository;
+and a future second entry point (a CLI, a background job, another
+API version) inherits the same enforcement instead of re-implementing
+it. Services raise a plain `ApiError` (message plus status) rather
+than building HTTP responses, and one error handler turns it into
+the API's error shape, so the layering does not leak: services know
+nothing about Flask, and routes know nothing about rules.
+
+One deliberate limit, so the structure does not become ceremony:
+services may read another domain's repository for a check (shares
+look up the note and the recipient), but all rule decisions stay in
+the calling domain's own service. And the entry point moved from
 `app.py` to `run.py`, because a file named `app.py` and the `app`
 package cannot cleanly coexist; `run.py` only creates the app and
 runs it, and everything testable lives in the package.
@@ -95,9 +110,10 @@ runs it, and everything testable lives in the package.
 ## Language choice: Python, because of the time box
 
 My day-to-day work is Java, and this design would look natural in
-Java: the domain packages map to Spring components, the repositories
-to Spring Data repositories, the routes to controllers, and
-`security.py` to a filter plus authorization checks. I built it in
+Java: the domain packages map to Spring components, the routes to
+controllers, the services to the service layer, the repositories to
+Spring Data repositories, and `security.py` to a filter plus
+authorization checks. I built it in
 Python with Flask anyway, and the reason is the clock, not the
 language:
 
@@ -217,8 +233,10 @@ cannot be stored.
 
 The prompt is about notes "used and shared amongst several small
 teams", so access control is the product, not an afterthought. It has
-four layers, enforced centrally (`require_registered_user`,
-`is_member`, `can_view`) so the rules cannot drift between endpoints:
+four layers, enforced in the service layer with shared primitives
+(`require_registered_user`, `is_member`, `can_view`) so the rules
+cannot drift between endpoints and cannot be bypassed by a caller
+that skips the routes:
 
 - **Users are real records.** Every route except `/health` and
   registration requires an `X-User-Id` that belongs to a registered
@@ -304,9 +322,10 @@ purge job, which is listed below.
 
 Scope note: the code is organized as a package of domain modules
 (see Project structure above, including why it is not one file).
-Route handlers only do HTTP work (parse, validate, status codes),
-repositories own the SQL, and `app/security.py` owns authorization,
-so each concern can change and be tested on its own.
+Route handlers only translate HTTP, services own the business rules
+and make the authorization decisions using `app/security.py`, and
+repositories own the SQL, so each concern can change and be tested
+on its own.
 
 ## What I would change, add, or stop doing with more time
 
@@ -355,4 +374,7 @@ time-boxed sharing) with its tests, then users, pagination, and tags
 with their tests, and finally the refactor from a single module into
 the domain package layout described above, with the test suite split
 to match and passing unchanged in behavior, so each step can be
-reviewed on its own.
+reviewed on its own. A service layer was then added between the
+routes and the repositories in each domain, again with the full test
+suite passing unchanged: the behavior was never the point of that
+change, the enforcement point was.
