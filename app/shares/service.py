@@ -7,7 +7,7 @@ expiry is re-checked on every read in app.security.
 """
 from datetime import datetime, timedelta, timezone
 
-from .. import security
+from .. import audit, security
 from ..errors import ApiError
 from ..notes import repository as notes_repo
 from ..timeutil import parse_time
@@ -49,7 +49,7 @@ def _expiry(data):
 
 
 def create_share(user, note_id, data):
-    _author_note_or_error(user, note_id, "share this note")
+    row = _author_note_or_error(user, note_id, "share this note")
     guest = str(data.get("user_id", "")).strip()
     if not guest:
         raise ApiError("user_id is required", 400)
@@ -59,14 +59,19 @@ def create_share(user, note_id, data):
         raise ApiError("user not found", 404)
     expiry = _expiry(data)
     repository.upsert_share(note_id, guest, expiry.isoformat())
+    audit.record(user, "note.shared", team_id=row["team_id"],
+                 note_id=note_id, target=guest,
+                 detail=f"read-only until {expiry.isoformat()}")
     return {"note_id": note_id, "shared_with": guest,
             "expires_at": expiry.isoformat(), "access": "read-only"}
 
 
 def revoke_share(user, note_id, guest):
-    _author_note_or_error(user, note_id, "revoke shares")
+    row = _author_note_or_error(user, note_id, "revoke shares")
     if not repository.delete_share(note_id, guest):
         raise ApiError("share not found", 404)
+    audit.record(user, "note.share_revoked", team_id=row["team_id"],
+                 note_id=note_id, target=guest)
 
 
 def shared_with_me(user, limit, offset):
