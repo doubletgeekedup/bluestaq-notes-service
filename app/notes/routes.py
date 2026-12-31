@@ -54,3 +54,19 @@ def update_note(note_id):
 def delete_note(note_id):
     service.delete_note(security.current_user(), note_id)
     return "", 204
+
+
+@bp.get("/notes/<int:note_id>/versions")
+def list_versions(note_id):
+    limit, offset, problem = pagination()
+    if problem:
+        return err(problem, 400)
+    versions, total = service.list_versions(
+        security.current_user(), note_id, limit, offset)
+    return page("versions", versions, total, limit, offset)
+
+
+@bp.get("/notes/<int:note_id>/versions/<int:version>")
+def get_version(note_id, version):
+    return jsonify(service.get_version(
+        security.current_user(), note_id, version))
