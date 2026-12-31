@@ -47,3 +47,13 @@ def add_member(team_id):
 def list_members(team_id):
     members = service.list_members(security.current_user(), team_id)
     return jsonify(members)
+
+
+@bp.get("/teams/<int:team_id>/audit")
+def audit_log(team_id):
+    limit, offset, problem = pagination()
+    if problem:
+        return err(problem, 400)
+    entries, total = service.audit_log(security.current_user(),
+                                       team_id, limit, offset)
+    return page("entries", entries, total, limit, offset)
