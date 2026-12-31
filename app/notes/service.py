@@ -5,7 +5,7 @@ layer, using the shared rules in app.security: membership, can_view,
 can_edit, and author-only delete. Routes only translate HTTP; the
 repository only runs SQL.
 """
-from .. import security
+from .. import audit, security
 from ..errors import ApiError
 from . import repository
 from .validation import valid_note, valid_tags
@@ -34,7 +34,13 @@ def create_note(user, team_id, data):
         str(data.get("content", "")), data.get("visibility", "team"))
     if tags:
         repository.set_tags(note_id, tags)
-    return repository.note_json(repository.get_note(note_id))
+    # Version 1 is the note as created; every later edit appends.
+    row = repository.get_note(note_id)
+    repository.add_version(note_id, row["title"], row["content"],
+                           row["visibility"], tags or [], user)
+    audit.record(user, "note.created", team_id=team_id,
+                 note_id=note_id)
+    return repository.note_json(row)
 
 
 def list_notes(user, team_id, q, tag, limit, offset):
@@ -73,7 +79,14 @@ def update_note(user, note_id, data):
     )
     if tags is not None:
         repository.set_tags(note_id, tags)
-    return repository.note_json(repository.get_note(note_id))
+    # Snapshot the new state as the next version, tags included.
+    updated = repository.get_note(note_id)
+    repository.add_version(note_id, updated["title"],
+                           updated["content"], updated["visibility"],
+                           repository.tags_of(note_id), user)
+    audit.record(user, "note.updated", team_id=row["team_id"],
+                 note_id=note_id)
+    return repository.note_json(updated)
 
 
 def delete_note(user, note_id):
@@ -86,3 +99,32 @@ def delete_note(user, note_id):
         raise ApiError("only the author can delete this note", 403)
     # Soft delete: shared work should be recoverable, not gone.
     repository.soft_delete(note_id)
+    audit.record(user, "note.deleted", team_id=row["team_id"],
+                 note_id=note_id)
+
+
+def _history_note_or_error(user, note_id):
+    row = _visible_note_or_404(user, note_id)
+    # History is for the team, not for share holders: a time-boxed
+    # share grants the note as it stands now, not every draft it
+    # went through. A share holder knows the note exists, so 403 is
+    # honest here.
+    if not security.can_edit(row, user):
+        raise ApiError(
+            "version history is limited to team members", 403)
+    return row
+
+
+def list_versions(user, note_id, limit, offset):
+    _history_note_or_error(user, note_id)
+    rows = repository.list_versions(note_id)
+    versions = [repository.version_json(r) for r in rows]
+    return versions[offset:offset + limit], len(versions)
+
+
+def get_version(user, note_id, version):
+    _history_note_or_error(user, note_id)
+    row = repository.get_version(note_id, version)
+    if row is None:
+        raise ApiError("version not found", 404)
+    return repository.version_json(row)
