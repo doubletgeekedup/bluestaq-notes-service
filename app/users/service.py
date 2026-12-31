@@ -6,6 +6,7 @@ nothing here writes SQL: that is the repository's job.
 """
 import re
 
+from .. import audit
 from ..errors import ApiError
 from . import repository
 
@@ -20,6 +21,7 @@ def register_user(user_id, display_name):
     display = str(display_name or "").strip() or user_id
     if not repository.create_user(user_id, display):
         raise ApiError("user_id already registered", 409)
+    audit.record(user_id, "user.registered", target=user_id)
     return {"user_id": user_id, "display_name": display}
 
 
