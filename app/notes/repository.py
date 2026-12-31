@@ -1,4 +1,6 @@
-"""All SQL for notes and their tags."""
+"""All SQL for notes, their tags, and their version history."""
+import json
+
 from ..db import get_db
 from ..timeutil import now
 
@@ -86,4 +88,54 @@ def note_json(row):
         "tags": tags_of(row["id"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+    }
+
+
+def add_version(note_id, title, content, visibility, tags, edited_by):
+    """Append the next version snapshot of a note and return its
+    number. Snapshots are immutable: a version row is never updated,
+    so the history is the history."""
+    row = get_db().execute(
+        "SELECT COALESCE(MAX(version), 0) AS v FROM note_versions "
+        "WHERE note_id = ?",
+        (note_id,),
+    ).fetchone()
+    version = row["v"] + 1
+    get_db().execute(
+        """INSERT INTO note_versions
+           (note_id, version, title, content, visibility, tags,
+            edited_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (note_id, version, title, content, visibility,
+         json.dumps(tags), edited_by, now()),
+    )
+    get_db().commit()
+    return version
+
+
+def list_versions(note_id):
+    return get_db().execute(
+        "SELECT * FROM note_versions WHERE note_id = ? "
+        "ORDER BY version",
+        (note_id,),
+    ).fetchall()
+
+
+def get_version(note_id, version):
+    return get_db().execute(
+        "SELECT * FROM note_versions WHERE note_id = ? AND version = ?",
+        (note_id, version),
+    ).fetchone()
+
+
+def version_json(row):
+    return {
+        "note_id": row["note_id"],
+        "version": row["version"],
+        "title": row["title"],
+        "content": row["content"],
+        "visibility": row["visibility"],
+        "tags": json.loads(row["tags"]),
+        "edited_by": row["edited_by"],
+        "created_at": row["created_at"],
     }
