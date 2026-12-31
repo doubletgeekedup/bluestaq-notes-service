@@ -13,7 +13,7 @@ are paginated, and notes can be searched by text or by tag.
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python app.py          # serves on http://localhost:5000
+python run.py          # serves on http://localhost:5000
 ```
 
 The database is a SQLite file (`notes.db` by default, override with the
@@ -28,7 +28,98 @@ pytest -q
 ```
 
 Tests use a temporary database per test run, so they never touch real
-data.
+data. They live under `tests/`, split by domain to match the code.
+
+## Project structure
+
+```
+run.py                  Entry point only: creates the app, runs it
+app/
+  __init__.py           create_app() factory: wires everything, no logic
+  config.py             DB path, pagination defaults and cap
+  db.py                 Connection handling and schema, nothing else
+  errors.py             The JSON error shape, in one place
+  pagination.py         limit/offset parsing and the list envelope
+  timeutil.py           UTC timestamp helpers
+  security.py           current_user, the registered-user check,
+                        is_member, can_view, can_edit
+  users/     routes.py + repository.py
+  teams/     routes.py + repository.py
+  notes/     routes.py + repository.py + validation.py
+  shares/    routes.py + repository.py
+tests/                  One test module per domain, shared conftest
+```
+
+### Why not one file?
+
+The first version of this service was a single module, and that was
+the right call at that size: everything in view, nothing to wire up.
+It stopped being the right call as the service grew, for concrete
+reasons rather than taste:
+
+- **Different concerns were sharing one namespace.** HTTP parsing,
+  SQL, validation, timestamps, and the access rules all lived side by
+  side. In the layout above, a route handler cannot accidentally grow
+  a SQL query, because routes call a repository; and SQL cannot leak
+  into a handler's status-code logic. The separation is enforced by
+  where code lives, not by discipline alone.
+- **The access rules are shared, and sharing needs a home.** Notes
+  and shares both depend on membership and visibility. In one file
+  that is easy; in several files without a plan it becomes either a
+  copy or a circular import. So cross-cutting rules live in
+  `app/security.py`, above the domains, and both domains call down
+  into it.
+- **Domains change independently.** Users, teams, notes, and shares
+  are separate folders because they change for separate reasons and
+  are reviewed by separate eyes in a team setting. Everything about
+  tags, for example, is inside `notes/`; a reviewer of a tag change
+  never has to read the sharing code. This is organization by domain,
+  not by file type: the alternative (all routes in one folder, all
+  SQL in another) means one feature change touches every folder.
+- **Tests mirror the code.** A failure in `tests/test_sharing.py`
+  points at one package. When the tests were one file, every failure
+  pointed at everything.
+- **It scales by addition, not by editing.** A new domain (say,
+  comments) is a new folder with a blueprint registered in
+  `create_app`, not another 200 lines in a file everyone is editing.
+
+Two deliberate limits, so the structure does not become ceremony:
+each domain has a routes file and a repository file and **no service
+layer**, because most endpoints are thin and a third layer would
+mostly forward calls; the real business rules already have homes in
+`security.py` and `shares/`. And the entry point moved from
+`app.py` to `run.py`, because a file named `app.py` and the `app`
+package cannot cleanly coexist; `run.py` only creates the app and
+runs it, and everything testable lives in the package.
+
+## Language choice: Python, because of the time box
+
+My day-to-day work is Java, and this design would look natural in
+Java: the domain packages map to Spring components, the repositories
+to Spring Data repositories, the routes to controllers, and
+`security.py` to a filter plus authorization checks. I built it in
+Python with Flask anyway, and the reason is the clock, not the
+language:
+
+- **Setup cost.** A credible Java version means a Spring Boot
+  project, a Maven or Gradle build, and the JDK toolchain just to run
+  it. Flask is one dependency and `python run.py`; a reviewer needs
+  nothing but Python to run and test this.
+- **Boilerplate cost.** The same endpoints in Java run roughly twice
+  the lines once classes, constructors, and type declarations are
+  counted. In a fixed time box, those lines come directly out of the
+  budget for the access model, the tests, and this README, which are
+  what the exercise actually tests.
+- **What did not change.** The architecture is language-agnostic on
+  purpose: package boundaries, the repository split, and the
+  centralized access rules are the decisions that matter, and they
+  port to Java mechanically. Python's readability also helps here:
+  the logic under review is not hidden behind framework ceremony.
+
+If this were a production service on a Java team, I would build it
+in Java and take the setup cost, because the team's stack and
+operations matter more than my typing speed. Under a time limit,
+with the design as the deliverable, Python was the honest trade.
 
 ## Quick tour
 
@@ -211,13 +302,11 @@ is one nullable column and one `WHERE` clause. The tradeoff is that
 deleted rows accumulate and a real deployment needs a retention /
 purge job, which is listed below.
 
-Scope note: the service is a single Flask module. That is a
-deliberate time-box decision, not the production shape. The
-boundaries that matter are kept inside the module: route handlers
-only do HTTP work (parse, validate, status codes), storage helpers
-own the SQL, and the access functions own authorization. Splitting
-into `routes.py` / `store.py` / `models.py` later is mechanical
-because those seams already exist as functions.
+Scope note: the code is organized as a package of domain modules
+(see Project structure above, including why it is not one file).
+Route handlers only do HTTP work (parse, validate, status codes),
+repositories own the SQL, and `app/security.py` owns authorization,
+so each concern can change and be tested on its own.
 
 ## What I would change, add, or stop doing with more time
 
@@ -262,5 +351,8 @@ because those seams already exist as functions.
 The history is part of the submission and is in this repository: the
 service was committed first, then its tests, then this README, then
 the access-control hardening (membership, author-only delete, and
-time-boxed sharing) with its tests, and then users, pagination, and
-tags with their tests, so each step can be reviewed on its own.
+time-boxed sharing) with its tests, then users, pagination, and tags
+with their tests, and finally the refactor from a single module into
+the domain package layout described above, with the test suite split
+to match and passing unchanged in behavior, so each step can be
+reviewed on its own.
