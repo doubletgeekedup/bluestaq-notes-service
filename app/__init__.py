@@ -10,6 +10,7 @@ import os
 from flask import Flask, jsonify
 
 from . import config, db, security
+from .errors import ApiError
 from .notes import routes as notes_routes
 from .shares import routes as shares_routes
 from .teams import routes as teams_routes
@@ -23,6 +24,10 @@ def create_app(db_path=None):
 
     db.init_db(app)
     app.before_request(security.require_registered_user)
+
+    @app.errorhandler(ApiError)
+    def handle_api_error(error):
+        return jsonify({"error": error.message}), error.status
 
     app.register_blueprint(users_routes.bp)
     app.register_blueprint(teams_routes.bp)
