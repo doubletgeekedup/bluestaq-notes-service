@@ -5,7 +5,10 @@ teams. Users register, form teams, and keep notes in them. Notes are
 shared with the team's members by default; the author can keep a note
 private, control its tags, delete it, and grant a specific person
 temporary, read-only access to it with an expiry time. List endpoints
-are paginated, and notes can be searched by text or by tag.
+are paginated, and notes can be searched by text or by tag. Every
+note keeps a full version history, and every significant action
+(creation, edits, shares, revocations, deletes) is written to an
+audit trail the team can read.
 
 ## Run it
 
@@ -19,6 +22,29 @@ python run.py          # serves on http://localhost:5000
 The database is a SQLite file (`notes.db` by default, override with the
 `NOTES_DB` environment variable). It is created automatically on start.
 Delete the file to start over.
+
+### Running it with Docker
+
+A `Dockerfile` is included as a template for containerized runs:
+
+```bash
+docker build -t team-notes .
+docker run -p 5000:5000 -v team-notes-data:/data team-notes
+# API on http://localhost:5000, check GET /health
+```
+
+The named volume keeps the database across container restarts and
+rebuilds; leave the `-v` flag off for a throwaway run.
+
+Full disclosure on that file: I do not currently have Docker
+installed on my system, so the image itself has not been
+build-tested; the service is fully tested running natively (see
+Test it). The Dockerfile follows the standard shape for a small
+Flask service (slim Python base, install requirements, copy the
+package, database on a volume), and it should work as written, but
+treat it as a starting template: depending on your Docker version
+and environment you may need small adjustments, for example pinning
+a different base image tag or changing the published port.
 
 ## Test it
 
@@ -43,6 +69,7 @@ app/
   timeutil.py           UTC timestamp helpers
   security.py           current_user, the registered-user check,
                         is_member, can_view, can_edit
+  audit.py              Audit trail: record() plus team-scoped reads
   users/     routes.py + service.py + repository.py
   teams/     routes.py + service.py + repository.py
   notes/     routes.py + service.py + repository.py + validation.py
@@ -203,6 +230,9 @@ allowed to see.
 | POST | `/notes/<id>/shares` | **Author only**, recipient must be registered. Body: `{"user_id": "...", "hours": 24}` or `{"user_id": "...", "expires_at": "<ISO 8601>"}` |
 | DELETE | `/notes/<id>/shares/<user_id>` | Author only. Revokes a share early |
 | GET | `/shared-with-me` | Notes shared with the caller that have not expired, with `shared_until`. Paginated |
+| GET | `/notes/<id>/versions` | Version history, oldest first. Team members only (share holders get 403). Paginated |
+| GET | `/notes/<id>/versions/<n>` | One version snapshot: title, content, visibility, tags, `edited_by` |
+| GET | `/teams/<id>/audit` | The team's audit trail, newest first. Members only. Paginated |
 
 Errors are JSON (`{"error": "..."}`): 400 for invalid input, 401 for
 an unregistered or missing identity, 403 when the caller may see a
@@ -327,6 +357,28 @@ and make the authorization decisions using `app/security.py`, and
 repositories own the SQL, so each concern can change and be tested
 on its own.
 
+### 4. Version history and an audit trail
+
+Shared work needs a memory, so two records are kept:
+
+- **Version history.** Creating a note writes version 1; every edit
+  appends an immutable snapshot (title, content, visibility, tags,
+  and who made the edit). Nothing is overwritten in place, so "what
+  did this note say yesterday, and who changed it" is always
+  answerable. History is restricted to team members: a time-boxed
+  share grants the note as it stands now, not every draft it went
+  through, so a share holder gets 403 on the versions endpoints.
+- **Audit trail.** Every mutating action is recorded with actor,
+  timestamp, and the team and note it touched: registrations, team
+  creation, member adds, note creates, updates and deletes, share
+  grants (with the recipient and the expiry) and revocations. The
+  services write the entry in the same operation as the change, so
+  no caller can make a change without leaving the record. The trail
+  is read at `GET /teams/<id>/audit`, members only, because it names
+  actors, recipients, and deleted notes. This is what makes the
+  time-boxed sharing model complete: temporary access that leaves
+  no record is only half a control.
+
 ## What I would change, add, or stop doing with more time
 
 **Change**
@@ -342,17 +394,12 @@ on its own.
 
 - Roles beyond owner/member (for example, a read-only member role),
   now that users and membership exist to attach them to.
-- An audit trail for shares and deletes: who granted access, who
-  used it, and who revoked it. Time-boxed access without a record of
-  it is only half finished.
-- Note version history: the update endpoint overwrites today, and in
-  a shared editor, who changed what matters.
 - Cursor-based pagination as an alternative to offset, which can
   skip or repeat rows when notes are edited mid-scroll.
 - A purge job for soft-deleted notes (for example, hard delete after
   30 days) and a cleanup policy for expired share rows.
-- A `Dockerfile` and structured logging / request ids, so the
-  service can be run and debugged the same way in every environment.
+- Structured logging / request ids, so the service can be debugged
+  the same way in every environment.
 
 **Stop doing**
 
@@ -377,4 +424,7 @@ to match and passing unchanged in behavior, so each step can be
 reviewed on its own. A service layer was then added between the
 routes and the repositories in each domain, again with the full test
 suite passing unchanged: the behavior was never the point of that
-change, the enforcement point was.
+change, the enforcement point was. Finally, note version history, a
+full audit trail, and a Dockerfile were added, with their own tests,
+so the service can be run in a container and every change it accepts
+can be accounted for.
