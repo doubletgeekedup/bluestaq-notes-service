@@ -54,6 +54,30 @@ CREATE TABLE IF NOT EXISTS shares (
     created_at TEXT NOT NULL,
     UNIQUE (note_id, shared_with)
 );
+CREATE TABLE IF NOT EXISTS note_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id INTEGER NOT NULL REFERENCES notes(id),
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    visibility TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '[]',
+    edited_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (note_id, version)
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    team_id INTEGER,
+    note_id INTEGER,
+    target TEXT,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_team ON audit_log(team_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_note ON audit_log(note_id, id);
 """
 
 
